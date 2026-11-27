@@ -2457,6 +2457,51 @@ static void reims_graphics_pci_at_exit(void)
  * large pages is malformed, so an AMD GPU's import binds the wrong pages
  * (qemu_linux_release_meets_floor; reims-vgpu issue 185). True off Linux.
  */
+#ifdef CONFIG_LINUX
+static bool reims_graphics_shmem_thp_disabled(void)
+{
+    const char *thp_dir = "/sys/kernel/mm/transparent_hugepage";
+    g_autofree char *s = NULL;
+    g_autoptr(GDir) dir = NULL;
+    const char *name;
+
+    if (!g_file_get_contents("/sys/kernel/mm/transparent_hugepage/shmem_enabled", &s, NULL, NULL) ||
+        (strstr(s, "[never]") == NULL && strstr(s, "[deny]") == NULL)) {
+        return false;
+    }
+    dir = g_dir_open(thp_dir, 0, NULL);
+    if (!dir) {
+        return false;
+    }
+    while ((name = g_dir_read_name(dir)) != NULL) {
+        if (!g_str_has_prefix(name, "hugepages-")) {
+            continue;
+        }
+        g_autofree char *p = g_build_filename(thp_dir, name, "shmem_enabled", NULL);
+        g_autofree char *m = NULL;
+        if (g_file_test(p, G_FILE_TEST_EXISTS)) {
+            if (!g_file_get_contents(p, &m, NULL, NULL) ||
+                (strstr(m, "[never]") == NULL && strstr(m, "[deny]") == NULL &&
+                 strstr(m, "[inherit]") == NULL)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool reims_graphics_release_at_least(const char *release, unsigned long want_maj, unsigned long want_min)
+{
+    unsigned long maj, min;
+    char *end;
+    if (!release || !g_ascii_isdigit(release[0])) return false;
+    maj = strtoul(release, &end, 10);
+    if (end[0] != '.' || !g_ascii_isdigit(end[1])) return false;
+    min = strtoul(end + 1, &end, 10);
+    return maj > want_maj || (maj == want_maj && min >= want_min);
+}
+#endif
+
 static bool reims_graphics_linux_floor(Error **errp)
 {
 #ifdef CONFIG_LINUX
@@ -2465,7 +2510,8 @@ static bool reims_graphics_linux_floor(Error **errp)
     if (uname(&uts) != 0) {
         pstrcpy(uts.release, sizeof(uts.release), "unknown");
     }
-    if (!qemu_linux_release_meets_floor(uts.release)) {
+    if (!qemu_linux_release_meets_floor(uts.release)
+        && !(reims_graphics_shmem_thp_disabled() && reims_graphics_release_at_least(uts.release, 6, 13))) {
         error_setg(errp, "%s: this host runs Linux %s, and the device needs "
                    "Linux 7.2 or later: before 7.2 a udmabuf over large pages "
                    "is malformed, and an AMD GPU is bound to the wrong pages "

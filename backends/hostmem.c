@@ -24,6 +24,9 @@
 #include "qemu/mmap-alloc.h"
 #include "qemu/madvise.h"
 #include "qemu/cutils.h"
+#ifdef CONFIG_LINUX
+#include <sys/utsname.h>
+#endif
 #include "qemu/error-report.h"
 #include "qemu/units.h"
 #include "hw/core/qdev.h"
@@ -364,6 +367,17 @@ static void host_memory_backend_collapse(HostMemoryBackend *backend,
     int64_t t0;
     int err = 0;
 
+#ifdef CONFIG_LINUX
+    /* Skip MADV_COLLAPSE on Linux < 7.2: udmabuf over 2 MiB shmem folios
+     * produces malformed scatterlists on AMD GPUs (reims-vgpu#185, Linux 5bf888673e0d). */
+    {
+        struct utsname uts;
+        if (uname(&uts) != 0 || !qemu_linux_release_meets_floor(uts.release)) {
+            info_report("memory backend: skipping MADV_COLLAPSE on Linux < 7.2 (4 KiB pages for safe udmabuf)");
+            return;
+        }
+    }
+#endif
     /* A 2 MiB page is a huge page only over 4 KiB base pages. */
     if (!backend->prealloc || !backend->share ||
         (async && backend->prealloc_context) ||
